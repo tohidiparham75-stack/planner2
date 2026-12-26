@@ -3,6 +3,15 @@ import { JELLY_PALETTE, normalizeColorId, normalizeMaterialId } from '../palette
 import { sound } from '../sound';
 import { JellyColorId, JellyMaterialId, LaunchableJelly, ScoreEvent, ShapeKind, ThemeMode } from '../types';
 import { createAeroEnvTexture } from './aeroEnv';
+import {
+  AeroPool,
+  POOL_CENTER_X,
+  POOL_CENTER_Z,
+  POOL_FLOOR_Y,
+  POOL_INNER_RADIUS,
+  POOL_OUTER_RADIUS,
+  POOL_RIM_HEIGHT,
+} from './AeroPool';
 import { createJellyObject, JELLY_RADIUS, JellyVisual } from './jellyGeometry';
 import {
   BACKBOARD_CENTER_Y,
@@ -17,6 +26,8 @@ import {
 
 const GRAVITY = -18.5;
 const MAX_VISIBLE_DOCK = 8;
+const MAX_POOL_JELLIES = 22;
+const POOL_JELLY_SCALE = 0.78;
 
 interface ActiveJelly {
   id: string;
@@ -26,7 +37,7 @@ interface ActiveJelly {
   isReward?: boolean;
   taskId?: string;
   visual: JellyVisual;
-  state: 'dock' | 'dragging' | 'flying' | 'settling' | 'wind';
+  state: 'dock' | 'dragging' | 'flying' | 'settling' | 'pool' | 'wind';
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   angVel: THREE.Vector3;
@@ -41,6 +52,10 @@ interface ActiveJelly {
   scored: boolean;
   groundBounced: boolean;
   groundTime: number;
+  poolTime: number;
+  poolSeed: number;
+  poolScale: number;
+  poolRetiring: boolean;
   windTime: number;
   windSpeed: number;
   windDir: THREE.Vector3;
@@ -77,6 +92,7 @@ export class HoopScene {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private hoop: Y2KBasketballHoop;
+  private pool: AeroPool;
   private callbacks: HoopSceneCallbacks;
 
   private jellies: ActiveJelly[] = [];
@@ -179,6 +195,9 @@ export class HoopScene {
     this.hoop = new Y2KBasketballHoop(initialTheme);
     this.scene.add(this.hoop.group);
 
+    this.pool = new AeroPool(initialTheme);
+    this.scene.add(this.pool.group);
+
     this.buildTrajectoryArc();
     this.particleGeos = [
       new THREE.OctahedronGeometry(0.11, 0),
@@ -251,6 +270,7 @@ export class HoopScene {
     this.scene.background = this.aeroEnvHandle.bgTexture;
 
     this.hoop.setTheme(theme);
+    this.pool.setTheme(theme);
 
     if (theme === 'light') {
       this.hemiLight.color.setHex(0xffffff);
@@ -412,22 +432,22 @@ export class HoopScene {
       this.panelOffsetTarget = 0;
       const portraitFactor = Math.max(0, 1.0 - aspect);
       if (this.panelOpen) {
-        // Frame backboard and full dock jelly row cleanly between single-line top HUD and 43dvh bottom sheet
-        this.camZTarget = 16.0 + portraitFactor * 5.0;
-        this.camYTarget = 3.75;
-        this.lookYTarget = 0.45 - portraitFactor * 0.65;
+        // Elevated angle frames backboard, full mini pool, and dock jellies cleanly between top bar and 43dvh bottom sheet
+        this.camZTarget = 18.6 + portraitFactor * 4.6;
+        this.camYTarget = 5.65;
+        this.lookYTarget = -0.15 - portraitFactor * 0.75;
       } else {
-        // Full-court mobile view: fit backboard + dock jellies nicely inside portrait width
-        this.camZTarget = 12.6 + portraitFactor * 5.2;
-        this.camYTarget = 3.45 + portraitFactor * 0.3;
-        this.lookYTarget = 2.65;
+        // Full-court mobile view: fit backboard, pool + dock jellies nicely inside portrait width
+        this.camZTarget = 13.0 + portraitFactor * 4.8;
+        this.camYTarget = 4.35 + portraitFactor * 0.3;
+        this.lookYTarget = 2.45;
       }
     } else {
       const compactDesktop = w < 1160;
       this.panelOffsetTarget = this.panelOpen ? (compactDesktop ? 1.4 : 1.55) : 0;
       this.camZTarget = this.panelOpen ? (compactDesktop ? 13.0 : 12.2) : 11.4;
-      this.camYTarget = 3.35;
-      this.lookYTarget = 2.55;
+      this.camYTarget = 3.6;
+      this.lookYTarget = 2.45;
     }
   }
 
@@ -454,8 +474,8 @@ export class HoopScene {
       const spreadX = Math.min(maxSpread, step * Math.max(1, total - 1) * 0.62);
       const row = (isNarrow ? total > 4 : total > 5) && idx % 2 === 1 ? 1 : 0;
       const x = t * spreadX;
-      const z = (isNarrow ? 2.45 : 2.65) + row * (isNarrow ? 0.62 : 0.72) + Math.abs(t) * 0.18;
-      const y = 0.78 + (row === 0 ? 0.14 : 0.04);
+      const z = (isNarrow ? 2.5 : 2.65) + row * (isNarrow ? 0.56 : 0.72) + Math.abs(t) * 0.16;
+      const y = (isNarrow ? 0.62 : 0.78) + (row === 0 ? 0.12 : 0.02);
       p.dockPos.set(x, y, z);
     });
   }
@@ -523,6 +543,10 @@ export class HoopScene {
       scored: false,
       groundBounced: false,
       groundTime: 0,
+      poolTime: 0,
+      poolSeed: Math.random() * Math.PI * 2,
+      poolScale: 1,
+      poolRetiring: false,
       windTime: 0,
       windSpeed: 0,
       windDir: new THREE.Vector3(-1, 0.24, -0.22).normalize(),
@@ -1267,6 +1291,10 @@ export class HoopScene {
           const radialDist = Math.sqrt(rx * rx + rz * rz);
           if (radialDist < RIM_RADIUS * 0.9) {
             p.scored = true;
+            // Net smoothly guides scored jellies downward with slight natural lateral carry
+            p.vel.x *= 0.42;
+            p.vel.z *= 0.36;
+            p.vel.y = Math.min(p.vel.y, -2.5);
             const isSwish = !p.rimHit && !p.backboardHit;
             this.hoop.triggerRimPulse();
             this.camShake = isSwish ? 0.14 : 0.09;
@@ -1286,6 +1314,140 @@ export class HoopScene {
               isReward: p.isReward,
               worldPosition: { x: p.pos.x, y: p.pos.y, z: p.pos.z },
             });
+          }
+        }
+
+        // Smoothly pull scored jellies toward the pool drop zone & pre-scale radius while falling through the net
+        if (p.scored) {
+          const pdx = POOL_CENTER_X - p.pos.x;
+          const pdz = POOL_CENTER_Z - p.pos.z;
+          if (p.pos.y < HOOP_POS.y - 0.5 && p.pos.y > POOL_RIM_HEIGHT) {
+            p.vel.x += pdx * 1.15 * h;
+            p.vel.z += pdz * 0.72 * h;
+            p.vel.x *= Math.pow(0.68, h);
+            p.vel.z *= Math.pow(0.68, h);
+            const tScale = THREE.MathUtils.clamp(
+              (HOOP_POS.y - 0.5 - p.pos.y) / Math.max(0.5, HOOP_POS.y - 0.5 - POOL_RIM_HEIGHT - 0.12),
+              0,
+              1
+            );
+            p.poolScale = THREE.MathUtils.lerp(1.0, POOL_JELLY_SCALE, tScale);
+          }
+        }
+
+        // Scored jelly enters the empty dry basin seamlessly (preserving real velocity & spin!)
+        if (p.scored && p.pos.y <= POOL_RIM_HEIGHT + 0.18) {
+          const pdx = p.pos.x - POOL_CENTER_X;
+          const pdz = p.pos.z - POOL_CENTER_Z;
+          const pDist = Math.hypot(pdx, pdz);
+          const safeEntryR = POOL_INNER_RADIUS - 0.36;
+          if (pDist > safeEntryR && pDist > 0.0001) {
+            // Gently steer inward inside the lip rather than teleporting abruptly
+            const nx = pdx / pDist;
+            const nz = pdz / pDist;
+            p.pos.x = POOL_CENTER_X + nx * safeEntryR;
+            p.pos.z = POOL_CENTER_Z + nz * safeEntryR;
+            const outward = p.vel.x * nx + p.vel.z * nz;
+            if (outward > 0) {
+              p.vel.x -= nx * outward * 1.1;
+              p.vel.z -= nz * outward * 1.1;
+            }
+          }
+          p.state = 'pool';
+          p.poolTime = 0;
+          p.poolScale = Math.min(p.poolScale, POOL_JELLY_SCALE + 0.04);
+          p.poolRetiring = false;
+          p.groundBounced = false;
+          p.vel.y = Math.min(p.vel.y, -2.0);
+          // Tiny organic air-tumble variation so repeated swishes spread organically across the basin
+          p.vel.x += (Math.random() - 0.5) * 0.65;
+          p.vel.z += (Math.random() - 0.5) * 0.65;
+
+          // Cap collected jellies so the scene stays snappy even after many rounds
+          const activePool = this.jellies.filter((j) => j.state === 'pool' && !j.poolRetiring);
+          if (activePool.length > MAX_POOL_JELLIES) {
+            activePool.sort((a, b) => b.poolTime - a.poolTime);
+            const overflow = activePool.length - MAX_POOL_JELLIES;
+            for (let k = 0; k < overflow; k++) {
+              activePool[k].poolRetiring = true;
+            }
+          }
+          continue;
+        }
+
+        // Missed jelly bounces off the rounded torus rim lip & outer wall so wind sweeps it away cleanly
+        if (!p.scored) {
+          const pdx = p.pos.x - POOL_CENTER_X;
+          const pdz = p.pos.z - POOL_CENTER_Z;
+          const pDist = Math.hypot(pdx, pdz);
+          const rimCenterR = (POOL_OUTER_RADIUS + POOL_INNER_RADIUS) * 0.5;
+          const rimTubeR = 0.11;
+          const rimLipY = POOL_RIM_HEIGHT - 0.015;
+          const poolBlockR = POOL_OUTER_RADIUS + bodyRadius * 0.72;
+
+          if (pDist < poolBlockR + 0.12 && p.pos.y - bodyRadius < rimLipY + rimTubeR + 0.1) {
+            const nxH = pDist > 0.0001 ? pdx / pDist : 1;
+            const nzH = pDist > 0.0001 ? pdz / pDist : 0;
+
+            // Check rounded top torus rim first for believable glancing bounces
+            const dr = pDist - rimCenterR;
+            const dy = p.pos.y - rimLipY;
+            const torusDist = Math.hypot(dr, dy);
+            const minTorus = bodyRadius + rimTubeR;
+
+            if (pDist >= rimCenterR - 0.35 && torusDist < minTorus && torusDist > 0.0001) {
+              const nr = dr / torusDist;
+              const ny = dy / torusDist;
+              // Always bias outward so missed shots never drop into the pool
+              const outNr = Math.max(0.28, nr);
+              const nLen = Math.hypot(outNr, ny) || 1;
+              const fx = nxH * (outNr / nLen);
+              const fy = ny / nLen;
+              const fz = nzH * (outNr / nLen);
+              const push = minTorus - torusDist;
+              p.pos.x += fx * push;
+              p.pos.y += fy * push;
+              p.pos.z += fz * push;
+
+              const vn = p.vel.x * fx + p.vel.y * fy + p.vel.z * fz;
+              if (vn < 0) {
+                p.vel.x -= 1.48 * vn * fx;
+                p.vel.y -= 1.48 * vn * fy;
+                p.vel.z -= 1.48 * vn * fz;
+                p.vel.x += nxH * 0.9;
+                p.vel.z += nzH * 0.7;
+                p.angVel.z -= nxH * 2.4;
+                p.angVel.x += nzH * 2.4;
+                p.groundBounced = true;
+                p.squash = -Math.min(0.3, Math.abs(vn) * 0.036);
+                p.wobbleBoost = Math.max(p.wobbleBoost, 0.85);
+                if (p.poleHitCooldown <= 0) {
+                  p.poleHitCooldown = 0.12;
+                  sound.playBounce(Math.min(0.75, Math.abs(vn) / 8));
+                }
+              }
+            } else if (pDist < poolBlockR && p.pos.y - bodyRadius < rimLipY) {
+              if (p.pos.y >= rimLipY && p.vel.y < 0) {
+                p.pos.y = rimLipY + bodyRadius;
+                p.vel.y = Math.abs(p.vel.y) * 0.44;
+                p.vel.x += nxH * 2.2;
+                p.vel.z += nzH * 1.6;
+                p.groundBounced = true;
+                p.squash = -Math.min(0.28, Math.abs(p.vel.y) * 0.038);
+                p.wobbleBoost = 0.85;
+                sound.playBounce(0.5);
+              } else if (pDist > 0.0001) {
+                p.pos.x = POOL_CENTER_X + nxH * poolBlockR;
+                p.pos.z = POOL_CENTER_Z + nzH * poolBlockR;
+                const vn = p.vel.x * nxH + p.vel.z * nzH;
+                if (vn < 0) {
+                  p.vel.x -= 1.48 * vn * nxH;
+                  p.vel.z -= 1.48 * vn * nzH;
+                  p.wobbleBoost = 0.7;
+                  sound.playBounce(0.42);
+                }
+              }
+            }
           }
         }
 
@@ -1319,6 +1481,282 @@ export class HoopScene {
           }
         }
       }
+
+      // Dry empty-pool physics: integrate collected jellies with curved cove, rolling torque, and 2-iter PBD stacking
+      const poolBodies: ActiveJelly[] = [];
+      for (let i = 0; i < this.jellies.length; i++) {
+        const p = this.jellies[i];
+        if (p.state !== 'pool' || p.poolRetiring) continue;
+        poolBodies.push(p);
+
+        const r = JELLY_RADIUS * p.poolScale * 0.9;
+        const floorY = POOL_FLOOR_Y + r * 0.88;
+        const onFloor = p.pos.y <= floorY + 0.03;
+
+        // Calm sleep threshold kills micro-jitter on settled jellies inside the empty pile
+        const speedSq = p.vel.lengthSq();
+        if (onFloor && speedSq < 0.012) {
+          p.vel.set(0, 0, 0);
+          p.angVel.multiplyScalar(Math.pow(0.08, h));
+        } else {
+          p.vel.y += GRAVITY * h;
+          const airDrag = Math.pow(0.84, h);
+          p.vel.x *= airDrag;
+          p.vel.z *= airDrag;
+          // Gentle max speed clamp so stacked impacts never explode
+          if (p.vel.lengthSq() > 144) {
+            p.vel.multiplyScalar(12 / p.vel.length());
+          }
+          p.pos.addScaledVector(p.vel, h);
+        }
+
+        // Spin naturally while tumbling or rolling across the empty basin floor
+        p.visual.bodyGroup.rotation.x += p.angVel.x * h;
+        p.visual.bodyGroup.rotation.y += p.angVel.y * h;
+        p.visual.bodyGroup.rotation.z += p.angVel.z * h;
+      }
+
+      // 2-iteration PBD solver: sphere-sphere separation first, THEN curved basin floor/cove/wall projection
+      const poolCount = poolBodies.length;
+      if (poolCount > 0) {
+        const solverIters = 2;
+        for (let iter = 0; iter < solverIters; iter++) {
+          const isResponseIter = iter === 0;
+
+          // 1) Resting-aware 3D sphere-sphere collisions so falling jellies pile cleanly onto resting ones
+          for (let i = 0; i < poolCount; i++) {
+            const a = poolBodies[i];
+            const ra = JELLY_RADIUS * a.poolScale * 0.9;
+            const aResting = a.pos.y <= POOL_FLOOR_Y + ra * 0.95 && a.vel.lengthSq() < 0.16;
+
+            for (let j = i + 1; j < poolCount; j++) {
+              const b = poolBodies[j];
+              const rb = JELLY_RADIUS * b.poolScale * 0.9;
+              const minDist = ra + rb;
+              const dx = b.pos.x - a.pos.x;
+              const dy = b.pos.y - a.pos.y;
+              const dz = b.pos.z - a.pos.z;
+              const dSq = dx * dx + dy * dy + dz * dz;
+              if (dSq >= minDist * minDist || dSq < 0.000001) continue;
+
+              const dist = Math.sqrt(dSq);
+              const nx = dx / dist;
+              const ny = dy / dist;
+              const nz = dz / dist;
+              const pen = minDist - dist;
+
+              const bResting = b.pos.y <= POOL_FLOOR_Y + rb * 0.95 && b.vel.lengthSq() < 0.16;
+              let wa = 0.5;
+              let wb = 0.5;
+              if (aResting && !bResting) {
+                wa = 0.22;
+                wb = 0.78;
+              } else if (bResting && !aResting) {
+                wa = 0.78;
+                wb = 0.22;
+              }
+
+              a.pos.x -= nx * pen * wa;
+              a.pos.y -= ny * pen * wa;
+              a.pos.z -= nz * pen * wa;
+              b.pos.x += nx * pen * wb;
+              b.pos.y += ny * pen * wb;
+              b.pos.z += nz * pen * wb;
+
+              if (isResponseIter) {
+                const rvx = b.vel.x - a.vel.x;
+                const rvy = b.vel.y - a.vel.y;
+                const rvz = b.vel.z - a.vel.z;
+                const vn = rvx * nx + rvy * ny + rvz * nz;
+                if (vn < 0) {
+                  // Soft gelatin restitution fading to zero on tiny contact speeds for zero jitter
+                  const e = Math.abs(vn) < 0.85 ? 0 : 0.36;
+                  const jImp = -(1 + e) * vn / (wa + wb);
+                  a.vel.x -= jImp * wa * nx;
+                  a.vel.y -= jImp * wa * ny;
+                  a.vel.z -= jImp * wa * nz;
+                  b.vel.x += jImp * wb * nx;
+                  b.vel.y += jImp * wb * ny;
+                  b.vel.z += jImp * wb * nz;
+
+                  // Subtle tangential friction between touching jellies keeps stacked layers steady
+                  const tx = rvx - vn * nx;
+                  const ty = rvy - vn * ny;
+                  const tz = rvz - vn * nz;
+                  const mu = 0.24;
+                  a.vel.x += tx * wa * mu;
+                  a.vel.y += ty * wa * mu * 0.4;
+                  a.vel.z += tz * wa * mu;
+                  b.vel.x -= tx * wb * mu;
+                  b.vel.y -= ty * wb * mu * 0.4;
+                  b.vel.z -= tz * wb * mu;
+
+                  if (Math.abs(vn) > 1.25) {
+                    const sq = Math.min(0.24, Math.abs(vn) * 0.028);
+                    a.squash = -Math.max(-a.squash, sq);
+                    b.squash = -Math.max(-b.squash, sq);
+                    a.wobbleBoost = Math.max(a.wobbleBoost, Math.min(0.85, Math.abs(vn) * 0.14));
+                    b.wobbleBoost = Math.max(b.wobbleBoost, Math.min(0.85, Math.abs(vn) * 0.14));
+                    // Subtle spin transfer when a jelly glances off a neighbor
+                    a.angVel.z -= nz * vn * 0.25;
+                    b.angVel.z += nz * vn * 0.25;
+                  }
+                }
+              }
+            }
+          }
+
+          // 2) Curved empty basin floor + beveled cove fillet + slightly flared inner wall containment
+          for (let i = 0; i < poolCount; i++) {
+            const p = poolBodies[i];
+            const r = JELLY_RADIUS * p.poolScale * 0.9;
+            const floorY = POOL_FLOOR_Y + r * 0.88;
+            const coveStartR = POOL_INNER_RADIUS - 0.36;
+            const coveRadius = 0.22;
+
+            // Flat & curved cove floor
+            const dx = p.pos.x - POOL_CENTER_X;
+            const dz = p.pos.z - POOL_CENTER_Z;
+            const dist = Math.hypot(dx, dz);
+            const nxH = dist > 0.0001 ? dx / dist : 1;
+            const nzH = dist > 0.0001 ? dz / dist : 0;
+
+            let hitFloor = false;
+            if (dist <= coveStartR) {
+              if (p.pos.y < floorY) {
+                const impactVy = p.vel.y;
+                p.pos.y = floorY;
+                hitFloor = true;
+                if (isResponseIter && impactVy < -0.5) {
+                  this.onPoolFloorImpact(p, poolBodies, impactVy, r);
+                } else if (p.vel.y < 0) {
+                  p.vel.y = 0;
+                }
+              }
+            } else {
+              // Curved molded inner cove gently banks edge jellies back toward the floor interior
+              const dr = Math.min(coveRadius, dist - coveStartR);
+              const coveRise = coveRadius - Math.sqrt(Math.max(0, coveRadius * coveRadius - dr * dr));
+              const localFloorY = floorY + coveRise * 0.72;
+              if (p.pos.y < localFloorY) {
+                const slope = dr / Math.max(0.04, Math.sqrt(Math.max(0.001, coveRadius * coveRadius - dr * dr)));
+                const invLen = 1 / Math.hypot(slope * 0.72, 1);
+                const fnx = -nxH * slope * 0.72 * invLen;
+                const fny = invLen;
+                const fnz = -nzH * slope * 0.72 * invLen;
+
+                const impactVy = p.vel.y;
+                p.pos.y = localFloorY;
+                hitFloor = true;
+
+                if (isResponseIter) {
+                  const vn = p.vel.x * fnx + p.vel.y * fny + p.vel.z * fnz;
+                  if (vn < 0) {
+                    const e = Math.abs(vn) < 0.85 ? 0 : 0.34;
+                    p.vel.x -= (1 + e) * vn * fnx;
+                    p.vel.y -= (1 + e) * vn * fny;
+                    p.vel.z -= (1 + e) * vn * fnz;
+                    if (impactVy < -0.9) {
+                      this.onPoolFloorImpact(p, poolBodies, impactVy, r, true);
+                    }
+                  }
+                }
+              }
+            }
+
+            // Realistic ground rolling friction & roll torque (circles roll happily, cubes/triangles settle calmly)
+            if (hitFloor && isResponseIter) {
+              const isRound = p.shape === 'circle';
+              const dragRate = isRound ? 0.28 : 0.12;
+              const dampFactor = Math.pow(dragRate, h);
+              p.vel.x *= dampFactor;
+              p.vel.z *= dampFactor;
+              const targetRollX = p.vel.z / Math.max(0.1, r);
+              const targetRollZ = -p.vel.x / Math.max(0.1, r);
+              const rollBlend = Math.min(1, h * (isRound ? 12 : 7));
+              p.angVel.x += (targetRollX - p.angVel.x) * rollBlend;
+              p.angVel.z += (targetRollZ - p.angVel.z) * rollBlend;
+              p.angVel.y *= Math.pow(0.25, h);
+            }
+
+            // Slightly flared inner basin wall matching the visual Lathe profile
+            const tWall = THREE.MathUtils.clamp(
+              (p.pos.y - POOL_FLOOR_Y) / Math.max(0.01, POOL_RIM_HEIGHT - POOL_FLOOR_Y),
+              0,
+              1
+            );
+            const innerWallR = POOL_INNER_RADIUS - 0.08 - r * 0.88 + tWall * 0.05;
+            if (dist > innerWallR && dist > 0.0001) {
+              p.pos.x = POOL_CENTER_X + nxH * innerWallR;
+              p.pos.z = POOL_CENTER_Z + nzH * innerWallR;
+              if (isResponseIter) {
+                const vn = p.vel.x * nxH + p.vel.z * nzH;
+                if (vn > 0) {
+                  const e = vn < 0.7 ? 0 : 0.42;
+                  p.vel.x -= (1 + e) * vn * nxH;
+                  p.vel.z -= (1 + e) * vn * nzH;
+                  p.vel.x *= 0.86;
+                  p.vel.z *= 0.86;
+                  if (vn > 1.1) {
+                    p.squash = -Math.min(0.24, vn * 0.028);
+                    p.wobbleBoost = Math.max(p.wobbleBoost, 0.62);
+                    p.angVel.y += (Math.random() - 0.5) * 1.2;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private onPoolFloorImpact(
+    p: ActiveJelly,
+    poolBodies: ActiveJelly[],
+    impactVy: number,
+    r: number,
+    skipBounceReflect = false
+  ): void {
+    const absVy = Math.abs(impactVy);
+    if (!p.groundBounced && absVy > 0.9) {
+      p.groundBounced = true;
+      sound.playPlop(0.92 + Math.random() * 0.2);
+
+      // Playful soft thump ripples through nearby resting jellies when a scored jelly lands hard
+      if (absVy > 3.2) {
+        const kick = Math.min(0.7, (absVy - 3.0) * 0.14);
+        for (let k = 0; k < poolBodies.length; k++) {
+          const n = poolBodies[k];
+          if (n === p) continue;
+          const ddx = n.pos.x - p.pos.x;
+          const ddz = n.pos.z - p.pos.z;
+          const d = Math.hypot(ddx, ddz);
+          if (d < 1.5 && d > 0.01) {
+            const falloff = 1 - d / 1.5;
+            if (n.pos.y <= POOL_FLOOR_Y + r * 1.15) {
+              n.vel.y = Math.max(n.vel.y, kick * falloff);
+            }
+            n.vel.x += (ddx / d) * kick * 0.55 * falloff;
+            n.vel.z += (ddz / d) * kick * 0.55 * falloff;
+            n.wobbleBoost = Math.max(n.wobbleBoost, 0.65 * falloff);
+            n.squash = Math.min(n.squash, -0.14 * falloff);
+          }
+        }
+      }
+    } else if (absVy > 1.8) {
+      sound.playBounce(Math.min(0.75, absVy / 10) * 0.6);
+    }
+
+    if (absVy > 0.85) {
+      p.squash = -Math.min(0.36, absVy * 0.038);
+      p.wobbleBoost = Math.max(p.wobbleBoost, Math.min(1.0, absVy * 0.12));
+    }
+
+    if (!skipBounceReflect) {
+      // Dynamic restitution: crisp rubbery bounce on hard drop, clean zero-jitter settle below 0.9 m/s
+      const e = absVy < 0.9 ? 0 : p.shape === 'circle' ? 0.44 : 0.36;
+      p.vel.y = absVy * e;
     }
   }
 
@@ -1334,8 +1772,9 @@ export class HoopScene {
       const mesh = new THREE.Mesh(this.windWispGeo, mat);
       const baseScaleX = 0.7 + Math.random() * 0.9;
       mesh.scale.set(baseScaleX, 1, 1);
+      const behindSign = dir.x >= 0 ? -1 : 1;
       mesh.position.set(
-        origin.x + 0.5 + (Math.random() - 0.5) * 0.9,
+        origin.x + behindSign * 0.5 + (Math.random() - 0.5) * 0.9,
         Math.max(0.25, origin.y + (Math.random() - 0.5) * 0.7),
         origin.z + (Math.random() - 0.5) * 0.7
       );
@@ -1357,14 +1796,15 @@ export class HoopScene {
     p.state = 'wind';
     p.windTime = 0;
     p.windSpeed = Math.max(1.2, Math.abs(p.vel.x) * 0.5);
-    // Gentle upward-left-back gust (vary slightly per jelly so it feels alive & organic)
+    // Blow away outward from the hoop: right-side misses blow right, left-side misses blow left
+    const windSide = p.pos.x >= HOOP_POS.x ? 1.0 : -1.0;
     const liftY = 0.16 + Math.random() * 0.22;
     const depthZ = -0.18 + (Math.random() - 0.5) * 0.26;
-    p.windDir.set(-1.0, liftY, depthZ).normalize();
+    p.windDir.set(windSide, liftY, depthZ).normalize();
     p.angVel.set(
       (Math.random() - 0.5) * 3.5,
       (Math.random() - 0.5) * 4.0,
-      3.5 + Math.random() * 2.5
+      -windSide * (3.5 + Math.random() * 2.5)
     );
     p.wobbleBoost = Math.max(p.wobbleBoost, 0.45);
     this.spawnWindWisps(p.pos, p.windDir);
@@ -1385,6 +1825,44 @@ export class HoopScene {
       const p = this.jellies[i];
       p.wobbleBoost = Math.max(0, p.wobbleBoost - dt * 1.45);
       p.visual.updateJiggle(this.elapsed, p.wobbleBoost);
+
+      if (p.state === 'pool') {
+        p.poolTime += dt;
+
+        // Smoothly settle scale to fit comfortably inside the empty basin (or shrink away if retiring)
+        const targetPoolScale = p.poolRetiring ? 0 : POOL_JELLY_SCALE;
+        p.poolScale += (targetPoolScale - p.poolScale) * Math.min(1, dt * (p.poolRetiring ? 6.5 : 8.5));
+
+        // Shape-aware calm resting pose: squares/triangles settle upright on their flat base, circles tilt softly toward viewer
+        if (p.vel.lengthSq() < 0.08) {
+          const restX = p.shape === 'circle' ? 0.22 : 0.14;
+          p.visual.bodyGroup.rotation.x += (restX - p.visual.bodyGroup.rotation.x) * Math.min(1, dt * 4.5);
+          p.visual.bodyGroup.rotation.z += (0 - p.visual.bodyGroup.rotation.z) * Math.min(1, dt * 4.5);
+          p.angVel.multiplyScalar(Math.pow(0.08, dt));
+        }
+
+        const k = 140;
+        const damp = 8.4;
+        p.squashVel += (-k * p.squash - damp * p.squashVel) * dt;
+        p.squash += p.squashVel * dt;
+
+        const baseScale = Math.max(0.01, p.poolScale);
+        const sy = Math.max(0.01, (1 + p.squash) * baseScale);
+        const sxz = Math.max(0.01, (1 - p.squash * 0.5) * baseScale);
+        p.visual.root.scale.set(sxz, sy, sxz);
+        p.visual.root.position.copy(p.pos);
+
+        const heightAboveFloor = Math.max(0, p.pos.y - POOL_FLOOR_Y - JELLY_RADIUS * baseScale * 0.85);
+        const shadowFactor = THREE.MathUtils.clamp(1 - heightAboveFloor * 0.55, 0.25, 1.0);
+        p.visual.shadowMesh.position.set(p.pos.x, POOL_FLOOR_Y + 0.012, p.pos.z);
+        p.visual.shadowMesh.scale.setScalar(baseScale * 1.02 * shadowFactor);
+        (p.visual.shadowMesh.material as THREE.MeshBasicMaterial).opacity = 0.36 * shadowFactor * (p.poolRetiring ? baseScale : 1);
+
+        if (p.poolRetiring && p.poolScale <= 0.04) {
+          this.removeJellyAt(i);
+        }
+        continue;
+      }
 
       if (p.state === 'wind') {
         p.windTime += dt;
@@ -1419,7 +1897,7 @@ export class HoopScene {
         p.visual.shadowMesh.position.set(p.pos.x, 0.012, p.pos.z);
         (p.visual.shadowMesh.material as THREE.MeshBasicMaterial).opacity = heightFactor * 0.55;
 
-        if (p.windTime >= 2.1 || p.pos.x < -14.5 || p.pos.length() > 22) {
+        if (p.windTime >= 2.1 || Math.abs(p.pos.x) > 14.5 || p.pos.length() > 22) {
           if (!p.scored && p.taskId) {
             // Uncompleted task jelly gently floats back up onto the dock ready for another throw
             p.state = 'dock';
@@ -1433,6 +1911,8 @@ export class HoopScene {
             p.windSpeed = 0;
             p.rimHit = false;
             p.backboardHit = false;
+            p.poolScale = 1;
+            p.poolRetiring = false;
             this.layoutDockJellies();
           } else {
             this.removeJellyAt(i);
@@ -1484,8 +1964,9 @@ export class HoopScene {
       p.squashVel += (-k * p.squash - damp * p.squashVel) * dt;
       p.squash += p.squashVel * dt;
 
-      const sy = Math.max(0.64, (1 + p.squash) * p.hoverScale);
-      const sxz = Math.max(0.64, (1 - p.squash * 0.56) * p.hoverScale);
+      const scaleBase = p.scored ? p.poolScale : p.hoverScale;
+      const sy = Math.max(0.55, (1 + p.squash) * scaleBase);
+      const sxz = Math.max(0.55, (1 - p.squash * 0.56) * scaleBase);
       p.visual.root.scale.set(sxz, sy, sxz);
       p.visual.root.position.copy(p.pos);
 
@@ -1607,6 +2088,7 @@ export class HoopScene {
     }
     if (this.aeroEnvHandle) this.aeroEnvHandle.dispose();
     this.hoop.dispose();
+    this.pool.dispose();
     this.particleGeos.forEach((g) => g.dispose());
     this.renderer.dispose();
     if (dom.parentNode === this.container) {
