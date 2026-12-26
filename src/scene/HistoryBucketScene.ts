@@ -180,21 +180,7 @@ export class HistoryBucketScene {
       ctx.stroke();
     }
 
-    // Minimal frosted Vista pill decal etched on glass front
-    ctx.fillStyle = theme === 'light' ? 'rgba(255, 255, 255, 0.34)' : 'rgba(8, 38, 86, 0.42)';
-    ctx.strokeStyle = theme === 'light' ? 'rgba(255, 255, 255, 0.8)' : 'rgba(66, 224, 255, 0.68)';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.roundRect(144, 152, 224, 52, 26);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = theme === 'light' ? '#0a3d7a' : '#d6f7ff';
-    ctx.font = 'bold 20px "IBM Plex Mono", "IBM Plex Sans", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('HISTORY.BIN // 3D', 256, 185);
-
-    // Vertical glossy Aero reflection highlight strip
+    // Subtle vertical glossy Aero reflection highlight strip (no text overlay on glass)
     const shine = ctx.createLinearGradient(356, 0, 412, 0);
     shine.addColorStop(0, 'rgba(255,255,255,0)');
     shine.addColorStop(0.5, theme === 'light' ? 'rgba(255,255,255,0.34)' : 'rgba(140,235,255,0.2)');

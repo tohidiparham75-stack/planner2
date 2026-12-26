@@ -412,10 +412,10 @@ export class HoopScene {
       this.panelOffsetTarget = 0;
       const portraitFactor = Math.max(0, 1.0 - aspect);
       if (this.panelOpen) {
-        // Frame both backboard top and full dock jelly row cleanly between top HUD and 43dvh bottom sheet
-        this.camZTarget = 16.2 + portraitFactor * 5.2;
-        this.camYTarget = 3.8;
-        this.lookYTarget = 0.55 - portraitFactor * 0.65;
+        // Frame backboard and full dock jelly row cleanly between single-line top HUD and 43dvh bottom sheet
+        this.camZTarget = 16.0 + portraitFactor * 5.0;
+        this.camYTarget = 3.75;
+        this.lookYTarget = 0.45 - portraitFactor * 0.65;
       } else {
         // Full-court mobile view: fit backboard + dock jellies nicely inside portrait width
         this.camZTarget = 12.6 + portraitFactor * 5.2;

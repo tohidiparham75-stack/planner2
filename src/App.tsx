@@ -10,7 +10,8 @@ import {
 import { AnimatedScore } from './components/AnimatedScore';
 import { HistoryView } from './components/HistoryView';
 import { PlannerPanel } from './components/PlannerPanel';
-import { SHAPE_META, SHAPE_ORDER, THEME_OPTIONS } from './palette';
+import { ThemeSwitcher } from './components/ThemeSwitcher';
+import { SHAPE_META, SHAPE_ORDER } from './palette';
 import { HoopScene } from './scene/HoopScene';
 import { sound } from './sound';
 import { computeWeeklyProgress, createEmptyDay, getDayIso, loadState, saveState, uid } from './storage';
@@ -725,7 +726,8 @@ export default function App() {
               setView('court');
             }}
           >
-            <span>زمین پرتاب</span>
+            <span className="nav-label-full">زمین پرتاب</span>
+            <span className="nav-label-short">زمین</span>
           </button>
           <button
             type="button"
@@ -760,19 +762,7 @@ export default function App() {
             <span className="score-val">{state.streak}</span>
           </div>
 
-          <div className="hud-glass-pill theme-picker-pill" role="group" aria-label="انتخاب تم رنگی">
-            {THEME_OPTIONS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                className={`theme-swatch-btn ${state.theme === t.id ? 'active' : ''}`}
-                style={{ background: t.swatch, borderColor: t.border }}
-                onClick={() => handleSelectTheme(t.id)}
-                title={t.labelFa}
-                aria-label={t.labelFa}
-              />
-            ))}
-          </div>
+          <ThemeSwitcher value={state.theme} onChange={handleSelectTheme} />
 
           <button
             type="button"
