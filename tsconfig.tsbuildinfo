@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/palette.ts","./src/sound.ts","./src/storage.ts","./src/types.ts","./src/components/historyview.tsx","./src/components/plannerpanel.tsx","./src/components/shapeicon.tsx","./src/scene/historybucketscene.ts","./src/scene/hoopscene.ts","./src/scene/aeroenv.ts","./src/scene/hoop.ts","./src/scene/jellygeometry.ts"],"version":"5.9.3"}
